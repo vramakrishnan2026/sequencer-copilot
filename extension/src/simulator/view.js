@@ -94,18 +94,40 @@ export function createSimulatorView(root, { loadModel, onError }) {
       control = el('div', { class: 'sim-track' }, range);
     }
     show();
+    // A PI loop: its fader shows the model's output in AUTO and sets the output by hand in MAN.
+    const loop = inp.kind === 'pi' ? engine.loops.get(inp.key) : null;
+    let loopControls = null;
+    let paintLoop = null;
+    if (loop) {
+      const modeBtn = el('button', { type: 'button', class: 'sim-chip', title: 'AUTO: the PI model sets the output. MAN: you set it with the fader.' });
+      const actBtn = el('button', { type: 'button', class: 'sim-chip', title: 'Cooling: output rises when the process variable is above setpoint. Heating: when it is below.' });
+      paintLoop = () => {
+        modeBtn.textContent = loop.auto ? 'AUTO' : 'MAN';
+        modeBtn.setAttribute('aria-pressed', String(loop.auto));
+        actBtn.textContent = loop.action === 'heating' ? 'HEAT' : 'COOL';
+        if (range) range.disabled = loop.auto;
+        if (box) box.disabled = loop.auto;
+        if (loop.auto) { if (range) range.value = String(inp.value); if (box) box.value = String(Math.round(inp.value * 100) / 100); }
+        show();
+      };
+      modeBtn.addEventListener('click', () => { engine.setLoopAuto(inp.key, !loop.auto); paintLoop(); });
+      actBtn.addEventListener('click', () => { engine.setLoopAction(inp.key, loop.action === 'heating' ? 'cooling' : 'heating'); paintLoop(); });
+      loopControls = el('div', { class: 'sim-chips' }, modeBtn, actBtn);
+      paintLoop();
+    }
     const strip = el('div', { class: 'sim-strip' },
       el('div', { class: 'sim-head' },
         el('div', { class: 'sim-name', title: inp.name ? `${inp.name} (${inp.label})` : inp.label }, inp.name || inp.label),
         inp.name ? el('div', { class: 'sim-hw' }, inp.label) : null),
-      control, readout, box,
+      loopControls, control, readout, box,
       r.note ? el('div', { class: 'sim-small' }, r.note) : null);
     inputsGrid.append(strip);
-    strips.set(inp.key, { range, box, toggle, show });
+    strips.set(inp.key, { range, box, toggle, show, paintLoop });
   }
 
   function syncInputs() {
     for (const inp of engine.inputs.values()) if (!strips.has(inp.key)) addStrip(inp);
+    for (const s of strips.values()) s.paintLoop?.();
     if (!engine.inputs.size && !inputsGrid.firstChild) inputsGrid.append(el('p', { class: 'sim-empty' }, 'This sequence reads no inputs.'));
   }
 
@@ -233,8 +255,10 @@ export function createSimulatorView(root, { loadModel, onError }) {
     let next;
     try { next = await loadModel(); } catch (err) { onError?.(err); return false; }
     const previous = engine ? new Map([...engine.inputs].map(([k, v]) => [k, v.value])) : new Map();
+    const loopsBefore = engine ? new Map([...engine.loops].map(([k, l]) => [k, { auto: l.auto, action: l.action }])) : new Map();
     model = next;
     engine = createEngine(model);
+    for (const [k, l] of loopsBefore) { engine.setLoopAction(k, l.action); engine.setLoopAuto(k, l.auto); }
     for (const [k, v] of previous) engine.setInput(k, v); // keep the values you'd set, where the input still exists
     strips.clear(); cards.clear();
     inputsGrid.replaceChildren(); relays.replaceChildren(); meters.replaceChildren(); values.replaceChildren();

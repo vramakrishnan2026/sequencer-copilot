@@ -75,8 +75,13 @@ blocks against virtual inputs, so the logic can be checked before it goes to a C
 - **Inputs** are found on the canvas: universal inputs, sensor and POR bus, Modbus and BACnet reads, model points.
   Each is named the way the sequence names it (its home-screen line, else the variable it's stored in) and gets a fader
   with a range from what the canvas says (thermistor 0–25,000 Ω, 4–20 mA, 0–10 V, CO2 in ppm, °F…) and a box for an
-  exact value. Occupancy and digital inputs get an on/off switch. A PI controller's output is set by hand,
-  since its maths on the device isn't confirmed.
+  exact value. Occupancy and digital inputs get an on/off switch.
+- **PI loops** run a standard PI model from the block's own inputs. 75F's PI maths isn't published, so the outputs
+  are approximate. Assumed: error range is the proportional band (an error of one band gives Kp × 100 %);
+  an error of one band held for the integration time adds Ki × 100 %; output 0–100 %, with no integral wind-up
+  past a limit; the loop recalculates every sample time and holds between samples. Each controller number keeps
+  its own state. On each loop's strip, **COOL/HEAT** sets which way it acts (cooling: output rises when the process
+  variable is above setpoint) and **AUTO/MAN** switches to setting the output by hand with the fader.
 - **Outputs**: relays light up, analog outputs show a 0–10 V meter, and model point, Modbus, BACnet and home-screen
   writes show their value. An output not written in the last run keeps its last value and is marked **held**, as on
   the controller, which shows a branch that forgets to command it.

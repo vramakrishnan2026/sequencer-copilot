@@ -9,6 +9,9 @@
  *   to command is shown as held, not reset);
  * - hardware numbers are stored 0-based (Relay 1 is 0), as on the canvas.
  * Anything it can't model is counted and reported, never guessed.
+ *
+ * PI controllers run a standard PI model (see piStep), because 75F's own PI maths isn't published.
+ * It is labelled as approximate everywhere it shows; each loop can also be set by hand.
  */
 
 const MAX_LOOP = 1000;
@@ -49,11 +52,38 @@ function inputRange(model, inp, key) {
     return { min: 0, max: 10, step: 0.01, unit: 'V', start: 0 };
   }
   if (inp.kind === 'sensor' || inp.kind === 'por') return quantity(inp.sensorText || '') || GENERIC;
-  if (inp.kind === 'pi') return { min: 0, max: 100, step: 1, unit: '%', start: 0, note: 'PI maths not simulated: set its output here' };
+  if (inp.kind === 'pi') return { min: 0, max: 100, step: 1, unit: '%', start: 0, note: 'Output used in MAN' };
   return GENERIC;
 }
 
 const OUT_ORDER = ['relay', 'ao', 'model-point', 'modbus', 'bacnet', 'hs', 'ui-modbus'];
+
+export const PI_NOTE = 'PI loops run a standard PI model, not 75F\'s own maths, which isn\'t published: '
+  + 'treat their outputs as approximate. Set each loop\'s action (cooling or heating) to match the equipment, or switch it to MAN to set its output by hand.';
+
+/**
+ * One step of the standard PI model, as a pure function so it can be tested on its own.
+ * Assumed meanings of the block's inputs (not confirmed by 75F):
+ * - error range: the proportional band. An error of one band gives Kp × 100 % from P;
+ * - integration time (s): an error of one band held this long adds Ki × 100 % from I;
+ * - output: 0–100 %; I stops growing while the output is pinned at a limit (anti-windup).
+ * action 'cooling': output rises when the process variable is above setpoint; 'heating': below.
+ */
+export function piStep(state, { pv, sp, kp, ki, range, ti, action }, dt) {
+  const band = range > 0 ? range : 1;
+  const e = (action === 'heating' ? sp - pv : pv - sp) / band;
+  const p = kp * e * 100;
+  let i = state.i;
+  if (ti > 0 && dt > 0) {
+    const next = i + ki * e * 100 * (dt / ti);
+    const unclamped = p + next;
+    // Only integrate when it doesn't push further past a limit.
+    if (!((unclamped > 100 && next > i) || (unclamped < 0 && next < i))) i = next;
+    i = Math.min(Math.max(i, -100), 100);
+  }
+  const out = Math.min(Math.max(p + i, 0), 100);
+  return { i, out, p, e: e * band };
+}
 
 export function createEngine(model) {
   const inputs = new Map();   // key -> { key, kind, label, range, value }
@@ -62,8 +92,10 @@ export function createEngine(model) {
   const unsupported = new Map(); // block type -> label
   const notes = new Set();
   const names = new Map();      // input key -> the name the sequence gives it (home screen line or variable)
+  const loops = new Map();      // PI controller number -> { key, ch, auto, action, i, out, last, … }
   let trace = [];
   let cycle = 0;
+  let clock = 0;                // simulated seconds since startup
   let depth = 0;
 
   // ---------------------------------------------------------------- keys and labels
@@ -117,6 +149,43 @@ export function createEngine(model) {
     return outputs.get(key);
   }
 
+  // ---------------------------------------------------------------- PI loops
+
+  const piInput = (a, ch) => ({ op: 'input', kind: 'pi', ch: a.ch, label: a.label });
+
+  function ensureLoop(a, ch) {
+    const inp = ensureInput(piInput(a, ch), ch);
+    if (!loops.has(inp.key)) {
+      loops.set(inp.key, { key: inp.key, ch, label: inp.label, auto: true, action: 'cooling', i: 0, out: 0, p: 0, e: 0, last: null, sample: 0 });
+    }
+    return loops.get(inp.key);
+  }
+
+  function runPi(a) {
+    const ch = a.ch ? num(val(a.ch)) : '';
+    const loop = ensureLoop(a, ch);
+    const inp = inputs.get(loop.key);
+    if (!loop.auto) {
+      trace.push({ kind: 'note', text: `${loop.label}: MAN, ${fmt(inp.value)} %` });
+      return inp.value;
+    }
+    const args = { pv: num(val(a.pv)), sp: num(val(a.sp)), kp: num(val(a.kp)), ki: num(val(a.ki)), range: num(val(a.range)), ti: num(val(a.ti)), action: loop.action };
+    const sample = Math.max(0, num(val(a.sample))) / 1000;
+    loop.sample = sample;
+    if (!(args.range > 0)) notes.add(`${loop.label}: error range is ${fmt(args.range)}; the simulator used 1.`);
+    // The loop recalculates once its sample time has passed; between samples it holds its output.
+    if (loop.last != null && clock - loop.last < sample - 1e-9) {
+      trace.push({ kind: 'note', text: `${loop.label}: held at ${fmt(loop.out)} % (next sample in ${fmt(sample - (clock - loop.last))} s)` });
+      return loop.out;
+    }
+    const dt = loop.last == null ? 0 : Math.min(clock - loop.last, Math.max(sample, 1) * 10);
+    const r = piStep(loop, args, dt);
+    Object.assign(loop, { i: r.i, out: r.out, p: r.p, e: r.e, last: clock, pv: args.pv, sp: args.sp });
+    inp.value = r.out;
+    trace.push({ kind: 'set', text: `${loop.label}: PV ${fmt(args.pv)}, SP ${fmt(args.sp)}, ${loop.action} → ${fmt(r.out)} % (P ${fmt(r.p)}, I ${fmt(r.i)})` });
+    return r.out;
+  }
+
   // ---------------------------------------------------------------- values
 
   function skip(type, label) {
@@ -132,6 +201,7 @@ export function createEngine(model) {
         const ch = a.ch ? num(val(a.ch)) : '';
         return ensureInput(a, ch).value;
       }
+      case 'pi': return runPi(a);
       case 'readback': {
         const o = outputs.get(`${a.kind}:${num(val(a.ch))}`);
         return o ? num(o.value) : 0;
@@ -294,6 +364,7 @@ export function createEngine(model) {
       if (a.op === 'input' && (a.ch == null || isConst(a.ch)) && (a.sensor == null || isConst(a.sensor)) && (a.reg == null || isConst(a.reg))) {
         ensureInput(a, a.ch ? num(a.ch.value) : '');
       }
+      if (a.op === 'pi' && (a.ch == null || isConst(a.ch))) ensureLoop(a, a.ch ? num(a.ch.value) : '');
       for (const v of Object.values(a)) if (v && typeof v === 'object') visitValue(v);
     };
     const visit = (s) => {
@@ -313,12 +384,18 @@ export function createEngine(model) {
   function inputsIn(a, out = []) {
     if (!a || typeof a !== 'object') return out;
     if (a.op === 'input') { if ((a.ch == null || isConst(a.ch)) && (a.sensor == null || isConst(a.sensor)) && (a.reg == null || isConst(a.reg))) out.push(inputKey(a, a.ch ? num(a.ch.value) : '')); return out; }
+    if (a.op === 'pi') { if (a.ch == null || isConst(a.ch)) out.push(inputKey({ kind: 'pi' }, a.ch ? num(a.ch.value) : '')); return out; }
     for (const v of Object.values(a)) if (v && typeof v === 'object') inputsIn(v, out);
     return out;
   }
+  function readsVar(a) {
+    if (!a || typeof a !== 'object' || a.op === 'pi') return false;
+    if (a.op === 'var') return true;
+    return Object.values(a).some((v) => v && typeof v === 'object' && readsVar(v));
+  }
   function soleInput(a) {
     const keys = [...new Set(inputsIn(a))];
-    return keys.length === 1 && !JSON.stringify(a).includes('"op":"var"') ? keys[0] : null;
+    return keys.length === 1 && !readsVar(a) ? keys[0] : null;
   }
   function eachStatement(list, fn) {
     for (const s of list || []) {
@@ -363,8 +440,12 @@ export function createEngine(model) {
     notes.delete('Delays are noted in the trace but not timed.');
   }
 
+  if (loops.size) notes.add(PI_NOTE);
+  for (const loop of loops.values()) { const n = names.get(loop.key); if (n) loop.name = n; }
+
   return {
-    inputs, outputs, vars, unsupported, notes,
+    inputs, outputs, vars, unsupported, notes, loops,
+    get clock() { return clock; },
     get trace() { return trace; },
     get cycle() { return cycle; },
     sections: (model.continuous || []).map((c, i) => ({ index: i, title: c.title, rate: Math.max(0.25, num(val(c.rate)) || 1) })),
@@ -373,7 +454,9 @@ export function createEngine(model) {
     startup() {
       vars.clear();
       for (const o of outputs.values()) { o.value = o.kind === 'relay' ? false : 0; o.cycle = -1; }
+      for (const l of loops.values()) Object.assign(l, { i: 0, out: 0, p: 0, e: 0, last: null });
       cycle = 0;
+      clock = 0;
       begin();
       trace.push({ kind: 'head', text: 'On startup' });
       run(model.startup);
@@ -382,12 +465,28 @@ export function createEngine(model) {
     /** One pass of a continuous block (all of them when no index is given). */
     tick(index) {
       cycle++;
+      const secs = this.sections;
+      // Simulated time moves on by the block's run rate (the fastest one when all run together).
+      clock += index == null ? (secs.length ? Math.min(...secs.map((s) => s.rate)) : 1) : secs[index]?.rate || 1;
       begin();
       const list = index == null ? model.continuous || [] : [model.continuous[index]];
       for (const c of list) {
         trace.push({ kind: 'head', text: c.title });
         run(c.body);
       }
+    },
+
+    /** PI loop controls: auto (the model) or manual (the input's value), and its action. */
+    setLoopAuto(key, auto) {
+      const l = loops.get(key);
+      if (!l) return;
+      if (l.auto && !auto) { const inp = inputs.get(key); if (inp) inp.value = l.out; } // bumpless into MAN
+      if (!l.auto && auto) { const inp = inputs.get(key); l.i = inp ? inp.value - l.p : l.i; l.last = null; } // and back
+      l.auto = auto;
+    },
+    setLoopAction(key, action) {
+      const l = loops.get(key);
+      if (l && (action === 'cooling' || action === 'heating') && l.action !== action) { l.action = action; l.i = 0; }
     },
 
     setInput(key, value) {
