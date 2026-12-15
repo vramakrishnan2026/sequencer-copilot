@@ -61,7 +61,7 @@ const OUT_ORDER = ['relay', 'ao', 'model-point', 'modbus', 'bacnet', 'hs', 'ui-m
 
 export const PI_NOTE = 'PI loops follow the Connect Module\'s PI code (pid_controller.c): error = setpoint − process variable, '
   + 'clamped to the error range; output = Kp × error % + integral; the integral stays within ± Ki × 100 and resets when the error changes sign. '
-  + 'The code returns that value as it is, so the output can go below 0 % or above 100 %. Timing follows the simulated run rate.';
+  + 'The block\'s output is limited to 0–100 % (as understood; the C code shown doesn\'t limit it), and the trace shows the raw value when the limit applies. Timing follows the simulated run rate.';
 
 /**
  * One call of the Connect Module's PI controller, as in firmware pid_controller.c
@@ -189,8 +189,13 @@ export function createEngine(model) {
     // NaN or Infinity never reaches the sequence: with settings that divide by 0 it gets 0 and the strip says "invalid".
     // Settings that make the maths divide by 0 count as invalid even when a value comes out (a pinned integral).
     loop.invalid = !!r.invalid || !(args.range > 0) || r.tiNorm === 0 || !Number.isFinite(r.out);
-    const out = loop.invalid ? 0 : r.out;
-    const bounds = out > 100 ? ' (above 100 %)' : out < 0 ? ' (below 0 %)' : '';
+    // The block's output is limited to 0–100 % (the user's understanding of the block; the C code shown
+    // returns it unlimited). The controller's own state is untouched by the limit.
+    const raw = loop.invalid ? 0 : r.out;
+    const out = Math.min(Math.max(raw, 0), 100);
+    loop.raw = raw;
+    loop.limited = out !== raw;
+    const bounds = loop.limited ? ` (limited from ${fmt(raw)} %)` : '';
     const calc = loop.invalid ? 'invalid, 0 used' : `${fmt(out)} %${bounds} (P ${fmt(r.p)}, I ${fmt(r.i ?? 0)})`;
     if (!loop.auto) {
       // MAN overrides only what the sequence receives; the controller above kept running.
@@ -500,7 +505,7 @@ export function createEngine(model) {
       const inp = inputs.get(key);
       // Into MAN the fader starts at the controller's last output; back in AUTO the sequence gets the
       // controller's running output again (it never stopped, so there's nothing to catch up).
-      if (inp && l.auto !== auto) inp.value = l.invalid ? 0 : l.out;
+      if (inp && l.auto !== auto) inp.value = l.invalid ? 0 : Math.min(Math.max(l.out, 0), 100);
       l.auto = auto;
     },
 

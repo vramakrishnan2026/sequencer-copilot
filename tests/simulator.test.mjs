@@ -92,7 +92,19 @@ test('engine: runs on every call, with dt from the run rate', () => {
 test('engine: a sign change resets the integral', () => {
   const eng = createEngine(model()); eng.startup();
   run(eng, 100, 21.5, 22);
-  close(run(eng, 1, 22.5, 22), -25);
+  close(run(eng, 1, 22.5, 22), 0); // raw −25 %, limited to 0
+  close(eng.loops.get('pi:0').raw, -25);
+  close(eng.loops.get('pi:0').i, 0);
+});
+
+test('engine: the block output is limited to 0–100 %, the raw value kept for display', () => {
+  const eng = createEngine(model(pi(0, { kp: n(2) }))); eng.startup();
+  assert.equal(run(eng, 1, 10, 22), 100); // raw 200 %
+  close(eng.loops.get('pi:0').raw, 200);
+  assert.equal(eng.loops.get('pi:0').limited, true);
+  assert.equal(run(eng, 1, 30, 22), 0); // raw negative
+  assert.equal(eng.outputs.get('ao:0').value, 0);
+  assert.ok(eng.trace.some((t) => /limited from/.test(t.text)));
 });
 
 test('manual: the fader value goes to the sequence', () => {
@@ -164,7 +176,8 @@ test('each controller number keeps its own state', () => {
   const eng = createEngine(m); eng.startup();
   run(eng, 5, 21, 22);
   assert.ok(eng.vars.get('Out') > 0);
-  assert.ok(eng.vars.get('Out2') < 0);
+  assert.equal(eng.vars.get('Out2'), 0);
+  assert.ok(eng.loops.get('pi:1').raw < 0);
 });
 
 test('the PI strip is named after the variable it is stored in, as before', () => {
