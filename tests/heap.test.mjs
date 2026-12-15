@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { estimate, lineCost, parseGcLine, SEED_READINGS } from '../extension/src/heap/estimate.js';
+import { estimate, lineCost, parseGcLine } from '../extension/src/heap/estimate.js';
 
 test('a generated call costs about 15 bytes (measured 14.5 to 15.3)', () => {
   const { bytes } = lineCost('connmod.ConfigureCustomDatatypeModbusRegister(1,1,40001)');

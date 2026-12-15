@@ -231,10 +231,10 @@ export function createLiveView(root, { canvas = () => null } = {}) {
     const parts = [head];
     if (!connected) {
       parts.push(el('p', { class: 'hint' }, supported
-        ? 'Plug the controller into this computer by USB to watch its memory live: the reading after start-up and every run after it. Keep this panel open while it records. Close Tera Term or any other program using the port first, then pick the controller (for example "USB Serial Device (COM26)").'
+        ? 'Plug the controller into this computer by USB to watch its memory live: the reading after start-up and every run after it. Keep this panel open while it records. Close Tera Term or any other program using the port first, then pick the controller (for example "USB Serial Device (COM5)").'
         : 'This browser can\'t open USB serial ports. Use Chrome or Edge on a desktop computer.'));
       parts.push(el('div', { class: 'live-row' }, connectBtn, picking ? null : otherPort));
-      if (picking) parts.push(el('p', { class: 'hint ok' }, 'A tab has opened: press "Choose the controller" there and pick it (for example "USB Serial Device (COM26)"). This card connects as soon as you do.'));
+      if (picking) parts.push(el('p', { class: 'hint ok' }, 'A tab has opened: press "Choose the controller" there and pick it (for example "USB Serial Device (COM5)"). This card connects as soon as you do.'));
       parts.push(el('details', { class: 'live-earlier' },
         el('summary', {}, 'Using a USB-to-serial adapter instead?'),
         el('p', { class: 'hint' }, 'Pick the speed the adapter uses. A controller plugged in directly ignores this.'),
