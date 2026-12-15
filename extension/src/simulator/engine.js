@@ -10,9 +10,8 @@
  * - hardware numbers are stored 0-based (Relay 1 is 0), as on the canvas.
  * Anything it can't model is counted and reported, never guessed.
  *
- * PI controllers follow the controller's own PI code (firmware piloop.c, PiLoop_updateOp; see
- * piStep). How the block feeds it (error direction, timing) isn't confirmed yet, so those parts
- * are labelled as assumptions; each loop can also be set by hand.
+ * PI controllers follow the Connect Module's own PI code (pid_controller.c, called through
+ * ConnModInt_pidControllerProcess; see piStep). Each loop can also be set by hand (MAN).
  */
 
 const MAX_LOOP = 1000;
@@ -59,40 +58,38 @@ function inputRange(model, inp, key) {
 
 const OUT_ORDER = ['relay', 'ao', 'model-point', 'modbus', 'bacnet', 'hs', 'ui-modbus'];
 
-export const PI_NOTE = 'PI loops follow the controller\'s own PI code (piloop.c): whole-number maths, error clamped to the error range, '
-  + 'integral between 0 and Ki %, output never below 0 and not capped at 100 %. Not confirmed yet: which way the block takes the error '
-  + '(set COOL/HEAT to match the equipment) and its timing (the simulator updates once per sample time and counts integration time in updates).';
+export const PI_NOTE = 'PI loops follow the Connect Module\'s PI code (pid_controller.c): error = setpoint − process variable, '
+  + 'clamped to the error range; output = Kp × error % + integral; the integral stays within ± Ki × 100 and resets when the error changes sign. '
+  + 'The code returns that value as it is, so the output can go below 0 % or above 100 %. Timing follows the simulated run rate.';
 
 /**
- * One update of the controller's PI loop, as in firmware piloop.c (PiLoop_updateOp), in the same
- * whole-number maths (C integer division truncates toward zero; % keeps the dividend's sign).
- * - error is clamped to ± the spread (the block's error range) and turned into a whole percent;
- * - P = error% × Kp; each update adds error% × Ki ÷ Ti to the integral, which stays within 0…Ki × 100;
- * - output = (P + I) ÷ 100, rounded half up, never below 0 and not capped at 100.
- * Assumed (not confirmed): the error is PV − SP when cooling and SP − PV when heating; error and
- * error range are used at full precision (the block's scaling to whole numbers isn't known), and
- * gains, error range and integration time are used as whole numbers like the C code's types.
- * state.i is the C code's cumulativeError.
+ * One call of the Connect Module's PI controller, as in firmware pid_controller.c
+ * (PIDController_process) called through ConnModInt_pidControllerProcess on every run of the block:
+ * - dt = time since the last call ÷ sample time (0 on the first call: the controller is set up then);
+ * - error = setpoint − process variable, clamped to ± error limit, then made a percent of it;
+ * - integral += error % × Ki × dt ÷ (integration time × 1000 ÷ sample time, whole-number division),
+ *   kept within ± Ki × 100, and reset to 0 when the error changes sign (that build option is on);
+ * - output = Kp × error % + integral. The derivative term is built in but the block has no Kd, so it adds 0.
+ * The value is returned as it is: no 0–100 % limit in this code.
+ * Bad settings give 0 as on the controller (negative error limit, sample time or integration time 0).
  */
-export function piStep(state, { pv, sp, kp, ki, range, ti, action }) {
-  // Truncate toward zero like C, ignoring float noise (0.29 × 100 is 28.999… in JavaScript).
-  const tr = (x) => Math.trunc(x + (x >= 0 ? 1e-9 : -1e-9));
-  const spread = range > 0 ? range : 1;
-  const Kp = tr(kp);
-  const Ki = tr(ki);
-  const Ti = Math.max(1, tr(ti));
-  let error = action === 'heating' ? sp - pv : pv - sp;
-  error = Math.min(Math.max(error, -spread), spread);
-  const errPct = tr((error * 100) / spread);
-  const p = errPct * Kp;
-  let i = (state.i || 0) + tr((errPct * Ki) / Ti);
-  const limit = Ki * 100;
+export function piStep(state, { pv, sp, kp, ki, range, ti, sample }, elapsedMs) {
+  const sampleMs = Math.trunc(sample);
+  const tiSec = Math.trunc(ti);
+  if (range < 0 || sampleMs <= 0 || tiSec === 0) return { ...state, out: 0, p: 0, invalid: true };
+  const dt = elapsedMs / sampleMs;
+  let error = sp - pv;
+  if (error > range) error = range;
+  else if (error < -range) error = -range;
+  error = (error / range) * 100; // an error limit of 0 gives NaN, as 0 ÷ 0 does in C
+  const tiNorm = Math.trunc((tiSec * 1000) / sampleMs); // integer maths in C
+  let i = (state.i || 0) + (error * ki * dt) / tiNorm;
+  const limit = ki * 100;
   if (i > limit) i = limit;
-  else if (i < 0) i = 0;
-  let cv = p + i;
-  cv = cv % 100 >= 50 ? tr(cv / 100) + 1 : tr(cv / 100);
-  if (cv < 0) cv = 0;
-  return { i, out: cv, p, e: error, errPct };
+  else if (i < -limit) i = -limit;
+  if (error * (state.lastError || 0) < 0) i = 0; // error changed sign
+  const p = kp * error;
+  return { i, out: p + i, p, errPct: error, lastError: error, dt, tiNorm };
 }
 
 export function createEngine(model) {
@@ -102,7 +99,7 @@ export function createEngine(model) {
   const unsupported = new Map(); // block type -> label
   const notes = new Set();
   const names = new Map();      // input key -> the name the sequence gives it (home screen line or variable)
-  const loops = new Map();      // PI controller number -> { key, ch, auto, action, i, out, last, … }
+  const loops = new Map();      // PI controller number -> { key, ch, auto, i, out, lastError, last, … }
   let trace = [];
   let cycle = 0;
   let clock = 0;                // simulated seconds since startup
@@ -166,7 +163,7 @@ export function createEngine(model) {
   function ensureLoop(a, ch) {
     const inp = ensureInput(piInput(a, ch), ch);
     if (!loops.has(inp.key)) {
-      loops.set(inp.key, { key: inp.key, ch, label: inp.label, auto: true, action: 'cooling', i: 0, out: 0, p: 0, e: 0, last: null, sample: 0 });
+      loops.set(inp.key, { key: inp.key, ch, label: inp.label, auto: true, i: 0, out: 0, p: 0, lastError: 0, last: null });
     }
     return loops.get(inp.key);
   }
@@ -179,22 +176,18 @@ export function createEngine(model) {
       trace.push({ kind: 'note', text: `${loop.label}: MAN, ${fmt(inp.value)} %` });
       return inp.value;
     }
-    const args = { pv: num(val(a.pv)), sp: num(val(a.sp)), kp: num(val(a.kp)), ki: num(val(a.ki)), range: num(val(a.range)), ti: num(val(a.ti)), action: loop.action };
-    const sample = Math.max(0, num(val(a.sample))) / 1000;
-    loop.sample = sample;
-    if (!(args.range > 0)) notes.add(`${loop.label}: error range is ${fmt(args.range)}; the simulator used 1.`);
-    for (const [k, name] of [['kp', 'proportional gain'], ['ki', 'integral gain'], ['ti', 'integration time']]) {
-      if (!Number.isInteger(args[k])) notes.add(`${loop.label}: ${name} is ${fmt(args[k])}; the controller's PI code takes whole numbers, so it was used as ${Math.trunc(args[k])}${k === 'ti' && Math.trunc(args[k]) < 1 ? ' (then 1)' : ''}.`);
-    }
-    // The loop recalculates once its sample time has passed; between samples it holds its output.
-    if (loop.last != null && clock - loop.last < sample - 1e-9) {
-      trace.push({ kind: 'note', text: `${loop.label}: held at ${fmt(loop.out)} % (next sample in ${fmt(sample - (clock - loop.last))} s)` });
-      return loop.out;
-    }
-    const r = piStep(loop, args);
-    Object.assign(loop, { i: r.i, out: r.out, p: r.p, e: r.e, last: clock, pv: args.pv, sp: args.sp });
+    const args = { pv: num(val(a.pv)), sp: num(val(a.sp)), kp: num(val(a.kp)), ki: num(val(a.ki)), range: num(val(a.range)), ti: num(val(a.ti)), sample: num(val(a.sample)) };
+    if (typeof ch === 'number' && (ch < 0 || ch > 7)) notes.add(`${loop.label}: controller number out of range; the controller returns 0.`);
+    // Called on every run; the first call sets the controller up, so its time step is 0.
+    const elapsedMs = loop.last == null ? 0 : (clock - loop.last) * 1000;
+    const r = piStep(loop, args, elapsedMs);
+    if (r.invalid) notes.add(`${loop.label}: error range below 0, or sample or integration time 0: the controller returns 0.`);
+    else if (!(args.range > 0)) notes.add(`${loop.label}: error range is 0, so the controller's maths divides 0 by 0 and gives no usable output.`);
+    else if (r.tiNorm === 0) notes.add(`${loop.label}: integration time is shorter than the sample time, so the controller's integral divides by 0.`);
+    Object.assign(loop, { i: r.i ?? loop.i, out: r.out, p: r.p, lastError: r.lastError ?? loop.lastError, last: clock, pv: args.pv, sp: args.sp });
     inp.value = r.out;
-    trace.push({ kind: 'set', text: `${loop.label}: PV ${fmt(args.pv)}, SP ${fmt(args.sp)}, ${loop.action}, error ${r.errPct} % of range → ${fmt(r.out)} % (P ${fmt(r.p / 100)}, I ${fmt(r.i / 100)})` });
+    const bounds = r.out > 100 ? ' (above 100 %)' : r.out < 0 ? ' (below 0 %)' : '';
+    trace.push({ kind: 'set', text: `${loop.label}: PV ${fmt(args.pv)}, SP ${fmt(args.sp)}, error ${fmt(r.errPct ?? 0)} % of range → ${fmt(r.out)} %${bounds} (P ${fmt(r.p)}, I ${fmt(r.i ?? 0)})` });
     return r.out;
   }
 
@@ -466,7 +459,7 @@ export function createEngine(model) {
     startup() {
       vars.clear();
       for (const o of outputs.values()) { o.value = o.kind === 'relay' ? false : 0; o.cycle = -1; }
-      for (const l of loops.values()) Object.assign(l, { i: 0, out: 0, p: 0, e: 0, last: null });
+      for (const l of loops.values()) Object.assign(l, { i: 0, out: 0, p: 0, lastError: 0, last: null });
       cycle = 0;
       clock = 0;
       begin();
@@ -488,17 +481,13 @@ export function createEngine(model) {
       }
     },
 
-    /** PI loop controls: auto (the model) or manual (the input's value), and its action. */
+    /** PI loop control: auto (the controller's maths) or manual (the input's value). */
     setLoopAuto(key, auto) {
       const l = loops.get(key);
       if (!l) return;
       if (l.auto && !auto) { const inp = inputs.get(key); if (inp) inp.value = l.out; } // bumpless into MAN
-      if (!l.auto && auto) { const inp = inputs.get(key); l.i = inp ? Math.max(0, Math.trunc(inp.value * 100 - l.p)) : l.i; l.last = null; } // and back (the C code's integral units are % × 100)
+      if (!l.auto && auto) { const inp = inputs.get(key); if (inp) l.i = inp.value - l.p; } // and back
       l.auto = auto;
-    },
-    setLoopAction(key, action) {
-      const l = loops.get(key);
-      if (l && (action === 'cooling' || action === 'heating') && l.action !== action) { l.action = action; l.i = 0; }
     },
 
     setInput(key, value) {

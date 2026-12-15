@@ -100,19 +100,16 @@ export function createSimulatorView(root, { loadModel, onError }) {
     let paintLoop = null;
     if (loop) {
       const modeBtn = el('button', { type: 'button', class: 'sim-chip', title: 'AUTO: the PI model sets the output. MAN: you set it with the fader.' });
-      const actBtn = el('button', { type: 'button', class: 'sim-chip', title: 'Cooling: output rises when the process variable is above setpoint. Heating: when it is below.' });
       paintLoop = () => {
         modeBtn.textContent = loop.auto ? 'AUTO' : 'MAN';
         modeBtn.setAttribute('aria-pressed', String(loop.auto));
-        actBtn.textContent = loop.action === 'heating' ? 'HEAT' : 'COOL';
         if (range) range.disabled = loop.auto;
         if (box) box.disabled = loop.auto;
         if (loop.auto) { if (range) range.value = String(inp.value); if (box) box.value = String(Math.round(inp.value * 100) / 100); }
         show();
       };
       modeBtn.addEventListener('click', () => { engine.setLoopAuto(inp.key, !loop.auto); paintLoop(); });
-      actBtn.addEventListener('click', () => { engine.setLoopAction(inp.key, loop.action === 'heating' ? 'cooling' : 'heating'); paintLoop(); });
-      loopControls = el('div', { class: 'sim-chips' }, modeBtn, actBtn);
+      loopControls = el('div', { class: 'sim-chips' }, modeBtn);
       paintLoop();
     }
     const strip = el('div', { class: 'sim-strip' },
@@ -255,10 +252,10 @@ export function createSimulatorView(root, { loadModel, onError }) {
     let next;
     try { next = await loadModel(); } catch (err) { onError?.(err); return false; }
     const previous = engine ? new Map([...engine.inputs].map(([k, v]) => [k, v.value])) : new Map();
-    const loopsBefore = engine ? new Map([...engine.loops].map(([k, l]) => [k, { auto: l.auto, action: l.action }])) : new Map();
+    const loopsBefore = engine ? new Map([...engine.loops].map(([k, l]) => [k, { auto: l.auto }])) : new Map();
     model = next;
     engine = createEngine(model);
-    for (const [k, l] of loopsBefore) { engine.setLoopAction(k, l.action); engine.setLoopAuto(k, l.auto); }
+    for (const [k, l] of loopsBefore) engine.setLoopAuto(k, l.auto);
     for (const [k, v] of previous) engine.setInput(k, v); // keep the values you'd set, where the input still exists
     strips.clear(); cards.clear();
     inputsGrid.replaceChildren(); relays.replaceChildren(); meters.replaceChildren(); values.replaceChildren();

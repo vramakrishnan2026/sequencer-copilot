@@ -175,9 +175,11 @@ These blocks talk to the Connect module's hardware. The palette often delivers a
 
 - **[VERIFIED]** `pi_controller_process` (value, Number) inputs: `controller_number` (takes `pi_controller_number`, `"0"`..`"7"` = controller 1..8), `process_variable`, `set_point`, `proportional_gain`, `integral_gain`, `error_range`, `integration_time`, `sample_time`.
 - **[OBSERVED]** A working loop used proportional gain 0.5, integral gain 0.5, error range 1, integration time 180 and sample time 3000, with the process variable and setpoint held in variables.
-- **[NEEDS VERIFICATION]** Each controller number keeps its own internal state, so every PI loop in a sequence needs a different controller number. Reusing a number would mix two loops.
-- **[NEEDS VERIFICATION]** Output range 0–100 (%), units of `integration_time` (seconds assumed) and `sample_time` (milliseconds assumed), and the meaning of `error_range` (a proportional band or deadband).
-- **[NEEDS VERIFICATION]** How to make a loop reverse-acting (heating versus cooling). There is no direction input; the person may swap process variable and setpoint or invert the output. Ask.
+- **[VERIFIED]** (firmware `pid_controller.c` via `ConnModInt_pidControllerProcess`) Each controller number keeps its own internal state from its first use, so every PI loop in a sequence needs a different controller number. Reusing a number would mix two loops.
+- **[VERIFIED]** The error is `set_point − process_variable`: the output rises when the process variable is **below** setpoint (heating / direct-acting for "add more to raise it"). For a loop that must rise when the process variable is **above** setpoint (cooling, exhaust, relief), swap `process_variable` and `set_point`. Ask which way the equipment acts; don't guess.
+- **[VERIFIED]** `error_range` limits the error, and the error is taken as a percent of it: an error of one full range gives `proportional_gain × 100` from P. `integration_time` is in seconds and `sample_time` in milliseconds; holding an error of one full range for the integration time adds `integral_gain × 100` from I. The integral stays within ± `integral_gain × 100` and resets to 0 when the error changes sign.
+- **[NEEDS VERIFICATION]** Output limits. The C code returns the output as calculated, **not limited to 0–100** (it can be negative or above 100); whether the block's MicroPython layer limits it isn't confirmed. Until it is, limit it in the sequence (for example with min/max blocks) before using it as a valve or damper command.
+- **[VERIFIED]** The block runs its calculation on every call, using the time since the last call; call it once per run, every run.
 - **[NEEDS VERIFICATION]** Recommended gain ranges for common loops (discharge air temperature, duct static pressure, space temperature). Do not invent tuning values; copy existing loops or ask.
 
 ### Scaling, timing and device time
