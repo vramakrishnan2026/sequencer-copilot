@@ -95,3 +95,4 @@
 }
 .sim-hidden-note { margin: 8px 0 0; }
 .sim-hidden-note:empty { display: none; }
+.sim-readout.sim-held { color: var(--s-dim); text-decoration: line-through; }

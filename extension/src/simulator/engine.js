@@ -181,6 +181,7 @@ export function createEngine(model) {
     // The controller runs on every call, in AUTO and MAN alike, as the block does on the device.
     // The first call sets it up, so its time step is 0.
     const elapsedMs = loop.last == null ? 0 : (clock - loop.last) * 1000;
+    loop.ranCycle = cycle; // lets the view show when a loop's block was skipped in the last run
     const r = piStep(loop, args, elapsedMs);
     if (r.invalid) notes.add(`${loop.label}: error range below 0, or sample or integration time 0: the controller returns 0.`);
     else if (!(args.range > 0)) notes.add(`${loop.label}: error range is 0, so the controller's maths divides 0 by 0 and gives no usable output.`);
@@ -479,7 +480,7 @@ export function createEngine(model) {
     startup() {
       vars.clear();
       for (const o of outputs.values()) { o.value = o.kind === 'relay' ? false : 0; o.cycle = -1; }
-      for (const l of loops.values()) Object.assign(l, { i: 0, out: 0, p: 0, lastError: 0, last: null, invalid: false });
+      for (const l of loops.values()) Object.assign(l, { i: 0, out: 0, p: 0, lastError: 0, last: null, invalid: false, ranCycle: null });
       cycle = 0;
       clock = 0;
       begin();
@@ -502,6 +503,9 @@ export function createEngine(model) {
     },
 
     /** PI loop control: auto (the controller's maths) or manual (the input's value). */
+    /** True when the loop's block ran in the most recent run (it may sit in a branch that was skipped). */
+    loopRanLast(key) { const l = loops.get(key); return !!l && l.ranCycle === cycle; },
+
     setLoopAuto(key, auto) {
       const l = loops.get(key);
       if (!l) return;

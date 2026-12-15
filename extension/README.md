@@ -88,7 +88,8 @@ blocks against virtual inputs, so the logic can be checked before it goes to a C
   way still stands out. Each controller number keeps its own state. The strip leads with the block's output (for example
   **PI 1 output**, then the variable it's stored in). If the settings make the maths fail (error range 0, or an
   integration time shorter than the sample time), the strip shows **invalid** and the sequence gets 0, never NaN.
-  **AUTO/MAN**: MAN is a simulator-only override of the value the sequence receives. The controller keeps running
+  A PI strip whose block was skipped in the last run (it sits in a branch that didn't run) shows its held value
+  struck through with "Not run last cycle", so it isn't read as what the sequence is using. **AUTO/MAN**: MAN is a simulator-only override of the value the sequence receives. The controller keeps running
   underneath on every run, as the block does on the device, so switching back to AUTO gives its current output.
 - **Outputs**: relays light up, analog outputs show a 0–10 V meter, and model point, Modbus, BACnet and home-screen
   writes show their value. An output not written in the last run keeps its last value and is marked **held**, as on

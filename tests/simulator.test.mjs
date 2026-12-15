@@ -199,3 +199,16 @@ test('actuator feedback inputs are marked feedback (hidden in the view) and held
   assert.equal(eng.vars.get('ValveFeedbackPct'), fb[0].value);
   assert.ok(![...eng.inputs.values()].find((i) => i.as === 'Return Air Temperature').feedback);
 });
+
+test('a PI block in a branch that was skipped is reported as not run last cycle', () => {
+  const m = model();
+  // PI 2 only runs while Stage = 1
+  m.continuous[0].body.push({ type: 'if', branches: [{ test: { op: 'compare', operator: 'EQ', a: v('Stage'), b: n(1) }, body: [{ type: 'set', name: 'Out2', value: pi(1) }] }] });
+  const eng = createEngine(m); eng.startup();
+  eng.vars.set('Stage', 1); run(eng, 1, 21.5, 22);
+  assert.equal(eng.loopRanLast('pi:1'), true);
+  assert.equal(eng.loopRanLast('pi:0'), true);
+  eng.vars.set('Stage', 0); eng.vars.set('PV', 21.5); eng.vars.set('SP', 22); eng.tick();
+  assert.equal(eng.loopRanLast('pi:1'), false);
+  assert.equal(eng.loopRanLast('pi:0'), true);
+});

@@ -106,9 +106,15 @@ export function createSimulatorView(root, { loadModel, onError }) {
       const under = el('div', { class: 'sim-small' });
       const baseShow = show;
       show = () => {
+        // A loop whose block sat in a branch that was skipped last run keeps its old output; say so,
+        // so it isn't read as what the sequence is using now.
+        const skipped = engine.cycle > 0 && !engine.loopRanLast(inp.key);
+        readout.classList.toggle('sim-held', skipped);
         if (loop.auto && loop.invalid) readout.textContent = 'invalid';
         else baseShow();
-        under.textContent = loop.invalid ? '' : loop.auto ? (loop.limited ? `Raw: ${fmt(loop.raw)} %` : '') : `Controller: ${fmt(Math.min(Math.max(loop.out, 0), 100))} %${loop.limited ? ` (raw ${fmt(loop.raw)} %)` : ''}`;
+        under.textContent = skipped
+          ? 'Not run last cycle: value held, not used'
+          : loop.invalid ? '' : loop.auto ? (loop.limited ? `Raw: ${fmt(loop.raw)} %` : '') : `Controller: ${fmt(Math.min(Math.max(loop.out, 0), 100))} %${loop.limited ? ` (raw ${fmt(loop.raw)} %)` : ''}`;
       };
       paintLoop = () => {
         modeBtn.textContent = loop.auto ? 'AUTO' : 'MAN';
