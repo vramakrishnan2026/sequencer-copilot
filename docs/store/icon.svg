@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#2b2d6e"/>
+  <!-- puzzle-style block with a wand spark -->
+  <path d="M28 40 h20 a8 8 0 1 1 16 0 h22 a6 6 0 0 1 6 6 v18 a8 8 0 1 0 0 16 v14 a6 6 0 0 1 -6 6 h-58 a6 6 0 0 1 -6 -6 v-48 a6 6 0 0 1 6 -6z" fill="#ffffff"/>
+  <path d="M104 18 l4 10 l10 4 l-10 4 l-4 10 l-4 -10 l-10 -4 l10 -4z" fill="#8fe3a7"/>
+</svg>
