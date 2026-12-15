@@ -68,7 +68,7 @@ export function createSimulatorView(root, { loadModel, onError }) {
   function addStrip(inp) {
     const r = inp.range;
     const readout = el('div', { class: 'sim-readout' });
-    const show = () => { readout.textContent = `${fmt(inp.value)}${r.unit ? ` ${r.unit}` : ''}`; };
+    let show = () => { readout.textContent = `${fmt(inp.value)}${r.unit ? ` ${r.unit}` : ''}`; };
     let control;
     let range = null;
     let box = null;
@@ -94,28 +94,42 @@ export function createSimulatorView(root, { loadModel, onError }) {
       control = el('div', { class: 'sim-track' }, range);
     }
     show();
-    // A PI loop: its fader shows the model's output in AUTO and sets the output by hand in MAN.
+    // A PI loop: the controller always runs. In AUTO the strip shows its raw output (any value,
+    // the fader pinned at its end); in MAN the fader sets what the sequence receives instead.
     const loop = inp.kind === 'pi' ? engine.loops.get(inp.key) : null;
     let loopControls = null;
     let paintLoop = null;
     if (loop) {
-      const modeBtn = el('button', { type: 'button', class: 'sim-chip', title: 'AUTO: the PI model sets the output. MAN: you set it with the fader.' });
+      const modeBtn = el('button', { type: 'button', class: 'sim-chip', title: 'AUTO: the sequence gets the PI controller\'s raw output. MAN: it gets the fader value instead; the controller keeps running underneath, as on the device.' });
+      const under = el('div', { class: 'sim-small' });
+      const baseShow = show;
+      show = () => {
+        if (loop.auto && loop.invalid) readout.textContent = 'invalid';
+        else baseShow();
+        under.textContent = loop.auto ? '' : `Controller: ${loop.invalid ? 'invalid' : `${fmt(loop.out)} %`}`;
+      };
       paintLoop = () => {
         modeBtn.textContent = loop.auto ? 'AUTO' : 'MAN';
         modeBtn.setAttribute('aria-pressed', String(loop.auto));
         if (range) range.disabled = loop.auto;
         if (box) box.disabled = loop.auto;
-        if (loop.auto) { if (range) range.value = String(inp.value); if (box) box.value = String(Math.round(inp.value * 100) / 100); }
+        if (loop.auto) {
+          if (range) range.value = String(inp.value); // the fader pins at 0 or 100; readout and box show the real value
+          if (box) { box.value = loop.invalid ? '' : String(Math.round(inp.value * 100) / 100); box.placeholder = loop.invalid ? 'invalid' : ''; }
+        }
         show();
       };
       modeBtn.addEventListener('click', () => { engine.setLoopAuto(inp.key, !loop.auto); paintLoop(); });
-      loopControls = el('div', { class: 'sim-chips' }, modeBtn);
+      loopControls = el('div', { class: 'sim-chips' }, modeBtn, under);
       paintLoop();
     }
+    // A PI strip leads with the block's raw output ("PI 1 output (raw)"), then the variable it's stored in.
+    const title = loop ? `${inp.label} (raw)` : inp.name || inp.label;
+    const sub = loop ? inp.name || null : inp.name ? inp.label : null;
     const strip = el('div', { class: 'sim-strip' },
       el('div', { class: 'sim-head' },
-        el('div', { class: 'sim-name', title: inp.name ? `${inp.name} (${inp.label})` : inp.label }, inp.name || inp.label),
-        inp.name ? el('div', { class: 'sim-hw' }, inp.label) : null),
+        el('div', { class: 'sim-name', title: sub ? `${title} (${sub})` : title }, title),
+        sub ? el('div', { class: 'sim-hw' }, sub) : null),
       loopControls, control, readout, box,
       r.note ? el('div', { class: 'sim-small' }, r.note) : null);
     inputsGrid.append(strip);

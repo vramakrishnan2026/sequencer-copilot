@@ -95,12 +95,67 @@ test('engine: a sign change resets the integral', () => {
   close(run(eng, 1, 22.5, 22), -25);
 });
 
-test('manual: the fader value is used and the controller is skipped', () => {
+test('manual: the fader value goes to the sequence', () => {
   const eng = createEngine(model()); eng.startup();
   eng.setLoopAuto('pi:0', false);
   eng.setInput('pi:0', 70);
   assert.equal(run(eng, 3, 30, 22), 70);
   assert.equal(eng.outputs.get('ao:0').value, 7);
+});
+
+test('manual: the controller keeps running underneath; back in AUTO the output equals continuous AUTO', () => {
+  const steps = [[21.5, 22, 20], [21.8, 22, 30], [22.3, 22, 15], [21.2, 22, 25]];
+  const auto = createEngine(model()); auto.startup();
+  const mixed = createEngine(model()); mixed.startup();
+  for (const [k, [pv, sp, cycles]] of steps.entries()) {
+    if (k === 1) { mixed.setLoopAuto('pi:0', false); mixed.setInput('pi:0', 80); }
+    if (k === 3) mixed.setLoopAuto('pi:0', true);
+    run(auto, cycles, pv, sp);
+    const got = run(mixed, cycles, pv, sp);
+    if (k === 1 || k === 2) assert.equal(got, 80); // MAN: the sequence gets the fader
+  }
+  close(mixed.vars.get('Out'), auto.vars.get('Out'));
+  const a = auto.loops.get('pi:0');
+  const m = mixed.loops.get('pi:0');
+  close(m.i, a.i);
+  close(m.lastError, a.lastError);
+  assert.equal(m.last, a.last);
+});
+
+test('manual: switching back to AUTO makes no jump in the time step', () => {
+  const eng = createEngine(model()); eng.startup();
+  run(eng, 10, 21.5, 22);
+  eng.setLoopAuto('pi:0', false);
+  run(eng, 50, 21.5, 22);
+  const before = eng.loops.get('pi:0').last;
+  eng.setLoopAuto('pi:0', true);
+  run(eng, 1, 21.5, 22);
+  assert.equal(eng.loops.get('pi:0').last - before, 1); // one run later, not 51
+});
+
+test('bad settings: NaN or Infinity never reach a variable', () => {
+  for (const extra of [{ range: n(0) }, { ti: n(1), sample: n(3000) }, { sample: n(0) }]) {
+    const eng = createEngine(model(pi(0, extra))); eng.startup();
+    for (const [pv, sp] of [[21.5, 22], [22, 22], [23, 22], [21, 22]]) {
+      run(eng, 5, pv, sp);
+      for (const [name, value] of eng.vars) {
+        assert.ok(typeof value !== 'number' || Number.isFinite(value), `${name} = ${value} with ${JSON.stringify(extra)}`);
+      }
+    }
+    assert.ok(Number.isFinite(eng.outputs.get('ao:0').value));
+  }
+});
+
+test('bad settings: the loop is marked invalid and the sequence gets 0', () => {
+  const eng = createEngine(model(pi(0, { range: n(0) }))); eng.startup();
+  assert.equal(run(eng, 3, 21.5, 22), 0);
+  assert.equal(eng.loops.get('pi:0').invalid, true);
+  assert.ok([...eng.notes].some((t) => /error range is 0/.test(t)));
+  // integration time shorter than the sample time: 0 even when the error is non-zero
+  const e2 = createEngine(model(pi(0, { ti: n(1), sample: n(3000) }))); e2.startup();
+  assert.equal(run(e2, 3, 21.5, 22), 0);
+  assert.equal(e2.loops.get('pi:0').invalid, true);
+  assert.ok([...e2.notes].some((t) => /shorter than the sample time/.test(t)));
 });
 
 test('each controller number keeps its own state', () => {

@@ -81,8 +81,12 @@ blocks against virtual inputs, so the logic can be checked before it goes to a C
   error % + integral. Each call adds error % × integral gain × (time since the last call ÷ sample time) ÷ (integration
   time in s × 1000 ÷ sample time in ms, whole-number division) to the integral, which stays within ± integral gain × 100
   and resets to 0 when the error changes sign. The first call of each controller has no integral step. The value is used
-  as it is, so it can go below 0 % or above 100 %. Each controller number keeps its own state. **AUTO/MAN** switches a
-  loop to setting its output by hand.
+  as it is, so it can go below 0 % or above 100 %. Each controller number keeps its own state. The strip is labelled with
+  the block's raw output (for example **PI 1 output (raw)**, then the variable it's stored in); its readout and number box
+  show values outside 0–100 while the fader stays at its end. If the settings make the maths fail (error range 0, or an
+  integration time shorter than the sample time), the strip shows **invalid** and the sequence gets 0, never NaN.
+  **AUTO/MAN**: MAN is a simulator-only override of the value the sequence receives. The controller keeps running
+  underneath on every run, as the block does on the device, so switching back to AUTO gives its current output.
 - **Outputs**: relays light up, analog outputs show a 0–10 V meter, and model point, Modbus, BACnet and home-screen
   writes show their value. An output not written in the last run keeps its last value and is marked **held**, as on
   the controller, which shows a branch that forgets to command it.
