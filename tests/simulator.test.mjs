@@ -184,3 +184,18 @@ test('the PI strip is named after the variable it is stored in, as before', () =
   const eng = createEngine(model());
   assert.equal(eng.inputs.get('pi:0').name, 'Out');
 });
+
+test('actuator feedback inputs are marked feedback (hidden in the view) and held at their start value', () => {
+  const m = model();
+  m.continuous[0].body.push(
+    { type: 'set', name: 'ValveFeedbackPct', value: { op: 'input', kind: 'ui', ch: n(4), as: 'Cooling Valve Position Feedback', label: 'UI 5 as Cooling Valve Position Feedback' } },
+    { type: 'set', name: 'RA', value: { op: 'input', kind: 'ui', ch: n(1), as: 'Return Air Temperature', label: 'UI 2 as Return Air Temperature' } },
+  );
+  const eng = createEngine(m); eng.startup();
+  run(eng, 3, 21.5, 22);
+  const fb = [...eng.inputs.values()].filter((i) => i.feedback);
+  assert.equal(fb.length, 1);
+  assert.equal(fb[0].name, 'ValveFeedbackPct');
+  assert.equal(eng.vars.get('ValveFeedbackPct'), fb[0].value);
+  assert.ok(![...eng.inputs.values()].find((i) => i.as === 'Return Air Temperature').feedback);
+});

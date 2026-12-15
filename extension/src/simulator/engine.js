@@ -147,7 +147,10 @@ export function createEngine(model) {
     if (!inputs.has(key)) {
       const sensorText = a.sensor?.text || '';
       const range = inputRange(model, { ...a, sensorText }, key);
-      inputs.set(key, { key, kind: a.kind, label: inputLabel(a, ch), name: names.get(key) || '', range, value: range.start });
+      // Actuator feedback (a universal input read as a standard "… Feedback" sensor type: valve, damper,
+      // VFD) has nothing real behind it in the simulator, so it's hidden and held at its start value.
+      const feedback = a.kind === 'ui' && /\bfeedback\b/i.test(a.as || '');
+      inputs.set(key, { key, kind: a.kind, label: inputLabel(a, ch), name: names.get(key) || '', range, value: range.start, as: a.as || '', feedback });
     }
     return inputs.get(key);
   }

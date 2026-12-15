@@ -36,6 +36,7 @@ export function createSimulatorView(root, { loadModel, onError }) {
   const stepBtn = el('button', { type: 'button', class: 'sim-btn', title: 'Run one cycle now', onclick: () => cycle() }, 'Step');
   const restartBtn = el('button', { type: 'button', class: 'sim-btn', title: 'Clear variables and outputs, then run startup again', onclick: () => restart() }, 'Restart');
   const inputsGrid = el('div', { class: 'sim-strips' });
+  const hiddenNote = el('p', { class: 'sim-small sim-hidden-note' });
   const relays = el('div', { class: 'sim-relays' });
   const meters = el('div', { class: 'sim-meters' });
   const values = el('div', { class: 'sim-values' });
@@ -53,7 +54,7 @@ export function createSimulatorView(root, { loadModel, onError }) {
       notesBox,
       el('section', { class: 'sim-panel', 'aria-label': 'Simulated inputs' },
         el('h2', { class: 'sim-title' }, 'Inputs', el('span', {}, 'applied on the next run')),
-        inputsGrid),
+        inputsGrid, hiddenNote),
       el('section', { class: 'sim-panel', 'aria-label': 'Simulated outputs' },
         el('h2', { class: 'sim-title' }, 'Outputs'),
         relays, meters, values),
@@ -138,8 +139,13 @@ export function createSimulatorView(root, { loadModel, onError }) {
   }
 
   function syncInputs() {
-    for (const inp of engine.inputs.values()) if (!strips.has(inp.key)) addStrip(inp);
+    for (const inp of engine.inputs.values()) if (!inp.feedback && !strips.has(inp.key)) addStrip(inp);
     for (const s of strips.values()) s.paintLoop?.();
+    // Actuator feedback inputs are hidden and stay at their start value; say which, so it's not a surprise.
+    const hidden = [...engine.inputs.values()].filter((i) => i.feedback);
+    hiddenNote.textContent = hidden.length
+      ? `Hidden: ${hidden.length} actuator feedback input${hidden.length === 1 ? '' : 's'} (${hidden.map((i) => i.name || i.label).join(', ')}), held at ${hidden.map((i) => fmt(i.value)).filter((v, k, a) => a.indexOf(v) === k).join(' / ')}.`
+      : '';
     if (!engine.inputs.size && !inputsGrid.firstChild) inputsGrid.append(el('p', { class: 'sim-empty' }, 'This sequence reads no inputs.'));
   }
 

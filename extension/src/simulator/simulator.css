@@ -93,3 +93,5 @@
   .sim-runled.beat { animation: sim-beat .35s ease-out; }
   @keyframes sim-beat { from { box-shadow: 0 0 14px 3px var(--s-lcd); } to { box-shadow: 0 0 6px var(--s-lcd); } }
 }
+.sim-hidden-note { margin: 8px 0 0; }
+.sim-hidden-note:empty { display: none; }

@@ -75,7 +75,9 @@ blocks against virtual inputs, so the logic can be checked before it goes to a C
 - **Inputs** are found on the canvas: universal inputs, sensor and POR bus, Modbus and BACnet reads, model points.
   Each is named the way the sequence names it (its home-screen line, else the variable it's stored in) and gets a fader
   with a range from what the canvas says (thermistor 0–25,000 Ω, 4–20 mA, 0–10 V, CO2 in ppm, °F…) and a box for an
-  exact value. Occupancy and digital inputs get an on/off switch.
+  exact value. Occupancy and digital inputs get an on/off switch. Actuator feedback inputs (a universal input read as
+  a standard "… Feedback" sensor type: valve, damper or VFD feedback) are hidden and held at their start value, with a
+  note under the inputs saying which.
 - **PI loops** follow the Connect Module's own PI code (`pid_controller.c`, called on every run of the block): error =
   setpoint − process variable, clamped to the error range and taken as a percent of it; output = proportional gain ×
   error % + integral. Each call adds error % × integral gain × (time since the last call ÷ sample time) ÷ (integration
