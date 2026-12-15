@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEngine, piStep } from '../extension/src/simulator/engine.js';
 
+// The PI loop follows firmware piloop.c (PiLoop_updateOp): whole-number maths, error clamped to
+// the error range, integral within 0…Ki × 100, output = (P + I) ÷ 100 rounded half up, floored at 0.
+
 const n = (value) => ({ op: 'number', value });
 const v = (name) => ({ op: 'var', name });
 const pi = (ch, extra = {}) => ({
   op: 'pi', ch: n(ch), label: `PI ${ch + 1} output`, pv: v('PV'), sp: v('SP'),
-  kp: n(0.8), ki: n(0.2), range: n(1), ti: n(180), sample: n(1000), ...extra,
+  kp: n(50), ki: n(20), range: n(1), ti: n(10), sample: n(1000), ...extra,
 });
 // set PV, SP; Out = PI; AO1 = Out ÷ 10
 const model = (piNode = pi(0)) => ({
@@ -22,15 +25,56 @@ const model = (piNode = pi(0)) => ({
 });
 
 function run(eng, cycles, pv, sp) {
-  eng.vars.set('PV', pv); eng.vars.set('SP', sp);
   for (let i = 0; i < cycles; i++) { eng.vars.set('PV', pv); eng.vars.set('SP', sp); eng.tick(); }
   return eng.vars.get('Out');
 }
+const step = (i, args) => piStep({ i }, { kp: 50, ki: 20, range: 1, ti: 10, action: 'cooling', ...args });
+
+test('piStep: P is error% × Kp, and the first update already adds integral (as the C code does)', () => {
+  // error 0.5 of a 1.0 range = 50 %; P = 50 × 50 = 2500; I = 50 × 20 / 10 = 100; (2500 + 100) / 100 = 26
+  const r = step(0, { pv: 22.5, sp: 22 });
+  assert.equal(r.p, 2500);
+  assert.equal(r.i, 100);
+  assert.equal(r.out, 26);
+});
+
+test('piStep: error is clamped to the error range', () => {
+  assert.equal(step(0, { pv: 30, sp: 22 }).errPct, 100);
+  assert.equal(step(0, { pv: 10, sp: 22 }).errPct, -100);
+});
+
+test('piStep: integral stays between 0 and Ki × 100', () => {
+  let i = 0;
+  for (let k = 0; k < 500; k++) i = step(i, { pv: 30, sp: 22 }).i;
+  assert.equal(i, 2000); // Ki 20 → at most 20 % from I
+  for (let k = 0; k < 500; k++) i = step(i, { pv: 10, sp: 22 }).i;
+  assert.equal(i, 0); // never negative
+});
+
+test('piStep: output is not capped at 100 % (Kp + Ki over 100 can exceed it), and never below 0', () => {
+  let r = { i: 0 };
+  for (let k = 0; k < 500; k++) r = piStep(r, { pv: 30, sp: 22, kp: 100, ki: 50, range: 1, ti: 10, action: 'cooling' });
+  assert.equal(r.out, 150);
+  assert.equal(step(0, { pv: 10, sp: 22 }).out, 0);
+});
+
+test('piStep: whole-number maths: a small error with a long integration time never builds integral', () => {
+  // error 1 % of range, Ki 1, Ti 100: 1 × 1 / 100 = 0 every update
+  let r = { i: 0 };
+  for (let k = 0; k < 1000; k++) r = piStep(r, { pv: 22.01, sp: 22, kp: 1, ki: 1, range: 1, ti: 100, action: 'cooling' });
+  assert.equal(r.i, 0);
+});
+
+test('piStep: rounds half up when dividing by 100', () => {
+  // error 1 % of range, Kp 50: P = 50 → (50 + 0) / 100 = 0.5 → 1
+  assert.equal(piStep({ i: 0 }, { pv: 22.01, sp: 22, kp: 50, ki: 0, range: 1, ti: 10, action: 'cooling' }).out, 1);
+  // Kp 49: 49 → 0
+  assert.equal(piStep({ i: 0 }, { pv: 22.01, sp: 22, kp: 49, ki: 0, range: 1, ti: 10, action: 'cooling' }).out, 0);
+});
 
 test('cooling: output rises when PV is above setpoint', () => {
   const eng = createEngine(model()); eng.startup();
-  const out = run(eng, 1, 22.5, 22);
-  assert.equal(out, 40); // P = 0.8 × 0.5 × 100, no I on the first sample
+  assert.equal(run(eng, 1, 22.5, 22), 26);
 });
 
 test('heating: output rises when PV is below setpoint, zero when above', () => {
@@ -40,19 +84,11 @@ test('heating: output rises when PV is below setpoint, zero when above', () => {
   assert.ok(run(eng, 1, 21.5, 22) > 0);
 });
 
-test('integral builds up while an error is held, and the output stays 0–100', () => {
+test('integral builds up while an error is held', () => {
   const eng = createEngine(model()); eng.startup();
   const first = run(eng, 1, 22.2, 22);
   const later = run(eng, 60, 22.2, 22);
   assert.ok(later > first, `${later} should exceed ${first}`);
-  assert.ok(run(eng, 200, 30, 22) <= 100);
-  assert.ok(run(eng, 200, 10, 22) >= 0);
-});
-
-test('anti-windup: after a long saturation the output leaves 100 % as soon as the error reverses', () => {
-  const eng = createEngine(model()); eng.startup();
-  run(eng, 600, 30, 22);
-  assert.ok(run(eng, 1, 21.5, 22) < 100);
 });
 
 test('sample time: the loop holds its output between samples', () => {
@@ -72,6 +108,12 @@ test('manual: the fader value is used and the model is skipped', () => {
   assert.equal(eng.outputs.get('ao:0').value, 7);
 });
 
+test('a gain that is not a whole number is noted and used the way the C code would', () => {
+  const eng = createEngine(model(pi(0, { kp: n(0.8) }))); eng.startup();
+  run(eng, 1, 22.5, 22);
+  assert.ok([...eng.notes].some((t) => /proportional gain is 0\.8/.test(t)));
+});
+
 test('each controller number keeps its own state', () => {
   const m = model();
   m.continuous[0].body.push({ type: 'set', name: 'Out2', value: pi(1, { pv: v('SP'), sp: v('PV') }) });
@@ -84,9 +126,4 @@ test('each controller number keeps its own state', () => {
 test('the PI strip is named after the variable it is stored in, as before', () => {
   const eng = createEngine(model());
   assert.equal(eng.inputs.get('pi:0').name, 'Out');
-});
-
-test('piStep: an error of one band gives Kp × 100 % from P', () => {
-  const r = piStep({ i: 0 }, { pv: 24, sp: 22, kp: 0.5, ki: 0, range: 2, ti: 0, action: 'cooling' }, 1);
-  assert.equal(r.out, 50);
 });
