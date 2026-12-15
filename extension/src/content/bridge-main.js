@@ -1489,8 +1489,13 @@
       case 'conn_mod_read_analog_output_modbus_register': return { op: 'readback', kind: 'ao', ch: v('aout_number') };
       case 'conn_mod_read_relay_output_modbus_register': return { op: 'readback', kind: 'relay', ch: v('relay_number') };
       case 'pi_controller_process':
-        // PI maths on the device is unconfirmed (ranges, time units), so the output is set by hand.
-        return { op: 'input', kind: 'pi', ch: v('controller_number'), label: `PI ${expr(kid(b, 'controller_number'))} output` };
+        // The device's PI maths isn't published; the simulator runs a standard PI model from these
+        // inputs (or takes the output by hand, in manual).
+        return {
+          op: 'pi', ch: v('controller_number'), label: `PI ${expr(kid(b, 'controller_number'))} output`,
+          pv: v('process_variable'), sp: v('set_point'), kp: v('proportional_gain'), ki: v('integral_gain'),
+          range: v('error_range'), ti: v('integration_time'), sample: v('sample_time'),
+        };
       default: {
         if (/^model_point_/.test(b.type)) return { op: 'input', kind: 'model-point', point: b.type, label: pointLabel(pointNames.get(b.type) || headingText(b)) };
         const m = /^conn_mod_read_custom_bacnet_(\w+)_object$/.exec(b.type);

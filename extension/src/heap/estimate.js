@@ -26,7 +26,7 @@ export const HEAP = {
   mpyFactor: 1.3,
   mpyOffset: 780,
   // Largest free piece after startup = free - (100 + 1.7e-5 x true^2): fragmentation grows with
-  // size. Fitted to 576 / 534 / 254 / 156 blocks measured; predicts 252 and 158 for the boilers.
+  // size. Fitted to the largest free piece measured after start-up on four sequences of different sizes.
   fragBase: 100,
   fragPerSquare: 1.7e-5,
   // Verdict on the largest free piece after startup: working sequences had 254 and 156 blocks;
@@ -34,19 +34,6 @@ export const HEAP = {
   tooBigBelow: 2000, // bytes (125 blocks)
   tightBelow: 3520, // bytes (220 blocks)
 };
-
-// Loads measured on the controller. Block counts only: the generated Python wasn't captured.
-export const SEED_READINGS = [
-  { label: 'Lighting, original', blocks: 1530, outcome: 'failed' },
-  { label: 'Lighting, change 1', blocks: 739, outcome: 'ran', maxBlk: 100 },
-  { label: 'Lighting, change 2', blocks: 608, outcome: 'ran', maxBlk: 100 },
-  { label: 'Lighting, change 4', blocks: 560, outcome: 'ran', maxBlk: 77 },
-  { label: 'Lighting, change 5', blocks: 528, outcome: 'ran', maxBlk: 77 },
-  { label: 'Boiler, original', blocks: 1043, outcome: 'failed' },
-  { label: 'Boiler, size-reduced', blocks: 942, outcome: 'ran', maxBlk: 85 },
-  { label: 'Boiler rebuild, part built', blocks: 429, outcome: 'ran', maxBlk: 83 },
-  { label: 'Boiler rebuild, complete', blocks: 787, outcome: 'ran', maxBlk: 120 },
-];
 
 // --------------------------------------------------------------------------- Python analysis
 
@@ -220,7 +207,7 @@ export function analyzePython(code) {
   // Temporary data per run (rough): decimal results of arithmetic and of library calls in the
   // code that runs every cycle are 16-byte objects, about two per operation including the
   // libraries' own; input conversions add an 800-byte table plus about 160 bytes a call
-  // (fitted to the boiler rebuild, measured 4,016+ a run with six conversions; h2 measured 96).
+  // (fitted to two measured sequences: a large one with six conversions, 4,016+ bytes a run, and a small one with none, 96).
   let runOps = 0;
   let conversions = 0;
   const grows = new Set();
@@ -415,7 +402,7 @@ export function verdict(est, own = []) {
     reasons.push(`Measured on the controller (${measured.blocks} blocks): ${measured.outcome === 'ran' ? 'it ran' : 'it failed'}${mStartup ? `; after start-up ${mStartup.used} used, largest free piece ${mStartup.maxFree ?? '?'} blocks` : '; no reading from right after start-up, so the true size is predicted'}.`);
   }
   if (peakUsed != null) {
-    reasons.push(`While running: ${run.measured ? `measured up to ${peakUsed} used at the end of a run` : `about ${fmtBytes(est.garbagePerRun)} of temporary data a run (rough), so up to about ${Math.round(peakUsed)} used`}. That's cleared at the start of the next run and isn't a limit: the boiler rebuild runs at 11,456 used (17–30 blocks free) every run.`);
+    reasons.push(`While running: ${run.measured ? `measured up to ${peakUsed} used at the end of a run` : `about ${fmtBytes(est.garbagePerRun)} of temporary data a run (rough), so up to about ${Math.round(peakUsed)} used`}. That's cleared before the next run and isn't a limit: large sequences measured on a controller end each run at 90–95 % used and keep running.`);
   }
   if (trend === 'growing') reasons.push(`Measured over ${mRuns.length} runs, "used" at the end of each run kept rising (${mRuns.map((r) => r.used).join(' → ')}). Memory is building up and will run out.`);
   else if (trend === 'steady') reasons.push(`Measured over ${mRuns.length} runs: the same pattern every run, so memory isn't building up.`);

@@ -36,6 +36,7 @@ export function createSimulatorView(root, { loadModel, onError }) {
   const stepBtn = el('button', { type: 'button', class: 'sim-btn', title: 'Run one cycle now', onclick: () => cycle() }, 'Step');
   const restartBtn = el('button', { type: 'button', class: 'sim-btn', title: 'Clear variables and outputs, then run startup again', onclick: () => restart() }, 'Restart');
   const inputsGrid = el('div', { class: 'sim-strips' });
+  const hiddenNote = el('p', { class: 'sim-small sim-hidden-note' });
   const relays = el('div', { class: 'sim-relays' });
   const meters = el('div', { class: 'sim-meters' });
   const values = el('div', { class: 'sim-values' });
@@ -53,7 +54,7 @@ export function createSimulatorView(root, { loadModel, onError }) {
       notesBox,
       el('section', { class: 'sim-panel', 'aria-label': 'Simulated inputs' },
         el('h2', { class: 'sim-title' }, 'Inputs', el('span', {}, 'applied on the next run')),
-        inputsGrid),
+        inputsGrid, hiddenNote),
       el('section', { class: 'sim-panel', 'aria-label': 'Simulated outputs' },
         el('h2', { class: 'sim-title' }, 'Outputs'),
         relays, meters, values),
@@ -68,7 +69,7 @@ export function createSimulatorView(root, { loadModel, onError }) {
   function addStrip(inp) {
     const r = inp.range;
     const readout = el('div', { class: 'sim-readout' });
-    const show = () => { readout.textContent = `${fmt(inp.value)}${r.unit ? ` ${r.unit}` : ''}`; };
+    let show = () => { readout.textContent = `${fmt(inp.value)}${r.unit ? ` ${r.unit}` : ''}`; };
     let control;
     let range = null;
     let box = null;
@@ -94,18 +95,63 @@ export function createSimulatorView(root, { loadModel, onError }) {
       control = el('div', { class: 'sim-track' }, range);
     }
     show();
+    // A PI loop: the controller always runs. In AUTO the strip shows the block's output, limited to
+    // 0–100 % (the raw value is shown under it when the limit applies); in MAN the fader sets what
+    // the sequence receives instead.
+    const loop = inp.kind === 'pi' ? engine.loops.get(inp.key) : null;
+    let loopControls = null;
+    let paintLoop = null;
+    if (loop) {
+      const modeBtn = el('button', { type: 'button', class: 'sim-chip', title: 'AUTO: the sequence gets the PI block\'s output (0–100 %). MAN: it gets the fader value instead; the controller keeps running underneath, as on the device.' });
+      const under = el('div', { class: 'sim-small' });
+      const baseShow = show;
+      show = () => {
+        // A loop whose block sat in a branch that was skipped last run keeps its old output; say so,
+        // so it isn't read as what the sequence is using now.
+        const skipped = engine.cycle > 0 && !engine.loopRanLast(inp.key);
+        readout.classList.toggle('sim-held', skipped);
+        if (loop.auto && loop.invalid) readout.textContent = 'invalid';
+        else baseShow();
+        under.textContent = skipped
+          ? 'Not run last cycle: value held, not used'
+          : loop.invalid ? '' : loop.auto ? (loop.limited ? `Raw: ${fmt(loop.raw)} %` : '') : `Controller: ${fmt(Math.min(Math.max(loop.out, 0), 100))} %${loop.limited ? ` (raw ${fmt(loop.raw)} %)` : ''}`;
+      };
+      paintLoop = () => {
+        modeBtn.textContent = loop.auto ? 'AUTO' : 'MAN';
+        modeBtn.setAttribute('aria-pressed', String(loop.auto));
+        if (range) range.disabled = loop.auto;
+        if (box) box.disabled = loop.auto;
+        if (loop.auto) {
+          if (range) range.value = String(inp.value);
+          if (box) { box.value = loop.invalid ? '' : String(Math.round(inp.value * 100) / 100); box.placeholder = loop.invalid ? 'invalid' : ''; }
+        }
+        show();
+      };
+      modeBtn.addEventListener('click', () => { engine.setLoopAuto(inp.key, !loop.auto); paintLoop(); });
+      loopControls = el('div', { class: 'sim-chips' }, modeBtn, under);
+      paintLoop();
+    }
+    // A PI strip leads with the block's output ("PI 1 output"), then the variable it's stored in.
+    const title = loop ? inp.label : inp.name || inp.label;
+    const sub = loop ? inp.name || null : inp.name ? inp.label : null;
     const strip = el('div', { class: 'sim-strip' },
       el('div', { class: 'sim-head' },
-        el('div', { class: 'sim-name', title: inp.name ? `${inp.name} (${inp.label})` : inp.label }, inp.name || inp.label),
-        inp.name ? el('div', { class: 'sim-hw' }, inp.label) : null),
-      control, readout, box,
+        el('div', { class: 'sim-name', title: sub ? `${title} (${sub})` : title }, title),
+        sub ? el('div', { class: 'sim-hw' }, sub) : null),
+      loopControls, control, readout, box,
       r.note ? el('div', { class: 'sim-small' }, r.note) : null);
     inputsGrid.append(strip);
-    strips.set(inp.key, { range, box, toggle, show });
+    strips.set(inp.key, { range, box, toggle, show, paintLoop });
   }
 
   function syncInputs() {
-    for (const inp of engine.inputs.values()) if (!strips.has(inp.key)) addStrip(inp);
+    for (const inp of engine.inputs.values()) if (!inp.feedback && !strips.has(inp.key)) addStrip(inp);
+    for (const s of strips.values()) s.paintLoop?.();
+    // Actuator feedback inputs are hidden and stay at their start value; say which, so it's not a surprise.
+    const hidden = [...engine.inputs.values()].filter((i) => i.feedback);
+    hiddenNote.textContent = hidden.length
+      ? `Hidden: ${hidden.length} actuator feedback input${hidden.length === 1 ? '' : 's'} (${hidden.map((i) => i.name || i.label).join(', ')}), held at ${hidden.map((i) => fmt(i.value)).filter((v, k, a) => a.indexOf(v) === k).join(' / ')}.`
+      : '';
     if (!engine.inputs.size && !inputsGrid.firstChild) inputsGrid.append(el('p', { class: 'sim-empty' }, 'This sequence reads no inputs.'));
   }
 
@@ -233,8 +279,10 @@ export function createSimulatorView(root, { loadModel, onError }) {
     let next;
     try { next = await loadModel(); } catch (err) { onError?.(err); return false; }
     const previous = engine ? new Map([...engine.inputs].map(([k, v]) => [k, v.value])) : new Map();
+    const loopsBefore = engine ? new Map([...engine.loops].map(([k, l]) => [k, { auto: l.auto }])) : new Map();
     model = next;
     engine = createEngine(model);
+    for (const [k, l] of loopsBefore) engine.setLoopAuto(k, l.auto);
     for (const [k, v] of previous) engine.setInput(k, v); // keep the values you'd set, where the input still exists
     strips.clear(); cards.clear();
     inputsGrid.replaceChildren(); relays.replaceChildren(); meters.replaceChildren(); values.replaceChildren();

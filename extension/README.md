@@ -75,8 +75,22 @@ blocks against virtual inputs, so the logic can be checked before it goes to a C
 - **Inputs** are found on the canvas: universal inputs, sensor and POR bus, Modbus and BACnet reads, model points.
   Each is named the way the sequence names it (its home-screen line, else the variable it's stored in) and gets a fader
   with a range from what the canvas says (thermistor 0–25,000 Ω, 4–20 mA, 0–10 V, CO2 in ppm, °F…) and a box for an
-  exact value. Occupancy and digital inputs get an on/off switch. A PI controller's output is set by hand,
-  since its maths on the device isn't confirmed.
+  exact value. Occupancy and digital inputs get an on/off switch. Actuator feedback inputs (a universal input read as
+  a standard "… Feedback" sensor type: valve, damper or VFD feedback) are hidden and held at their start value, with a
+  note under the inputs saying which.
+- **PI loops** follow the Connect Module's own PI code (`pid_controller.c`, called on every run of the block): error =
+  setpoint − process variable, clamped to the error range and taken as a percent of it; output = proportional gain ×
+  error % + integral. Each call adds error % × integral gain × (time since the last call ÷ sample time) ÷ (integration
+  time in s × 1000 ÷ sample time in ms, whole-number division) to the integral, which stays within ± integral gain × 100
+  and resets to 0 when the error changes sign. The first call of each controller has no integral step. The value is used
+  as calculated by that code; the simulator then limits it to 0–100 % (as the block is understood to; the C code shown
+  doesn't), and shows the raw value on the strip and in the trace whenever the limit applies, so a loop acting the wrong
+  way still stands out. Each controller number keeps its own state. The strip leads with the block's output (for example
+  **PI 1 output**, then the variable it's stored in). If the settings make the maths fail (error range 0, or an
+  integration time shorter than the sample time), the strip shows **invalid** and the sequence gets 0, never NaN.
+  A PI strip whose block was skipped in the last run (it sits in a branch that didn't run) shows its held value
+  struck through with "Not run last cycle", so it isn't read as what the sequence is using. **AUTO/MAN**: MAN is a simulator-only override of the value the sequence receives. The controller keeps running
+  underneath on every run, as the block does on the device, so switching back to AUTO gives its current output.
 - **Outputs**: relays light up, analog outputs show a 0–10 V meter, and model point, Modbus, BACnet and home-screen
   writes show their value. An output not written in the last run keeps its last value and is marked **held**, as on
   the controller, which shows a branch that forgets to command it.

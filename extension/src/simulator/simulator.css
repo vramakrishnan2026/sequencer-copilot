@@ -40,6 +40,10 @@
 .sim-readout { color: var(--s-lcd); font-size: 12px; font-variant-numeric: tabular-nums; }
 .sim-box { width: 100%; font: 11px var(--s-mono); color: var(--s-ink); background: #0c0e0f; border: 1px solid var(--s-edge); border-radius: 2px; padding: 3px 4px; text-align: center; }
 .sim-small { font-size: 9px; color: var(--s-dim); line-height: 1.3; }
+.sim-chips { display: flex; gap: 4px; }
+.sim-chip { font: 700 9px var(--s-mono); padding: 3px 5px; border-radius: 2px; cursor: pointer; border: 1px solid var(--s-edge); background: #24292c; color: var(--s-ink); }
+.sim-chip[aria-pressed=true] { color: #0d1a0f; background: var(--s-lcd); border-color: var(--s-lcd); }
+.sim-track input[type=range]:disabled, .sim-box:disabled { opacity: .55; cursor: default; }
 
 /* Outputs */
 .sim-relays { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; }
@@ -89,3 +93,6 @@
   .sim-runled.beat { animation: sim-beat .35s ease-out; }
   @keyframes sim-beat { from { box-shadow: 0 0 14px 3px var(--s-lcd); } to { box-shadow: 0 0 6px var(--s-lcd); } }
 }
+.sim-hidden-note { margin: 8px 0 0; }
+.sim-hidden-note:empty { display: none; }
+.sim-readout.sim-held { color: var(--s-dim); text-decoration: line-through; }

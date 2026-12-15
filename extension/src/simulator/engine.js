@@ -9,6 +9,10 @@
  *   to command is shown as held, not reset);
  * - hardware numbers are stored 0-based (Relay 1 is 0), as on the canvas.
  * Anything it can't model is counted and reported, never guessed.
+ *
+ * PI controllers follow the Connect Module's own PI code (pid_controller.c, called through
+ * ConnModInt_pidControllerProcess; see piStep). The controller runs every call, as on the device; MAN is a
+ * simulator-only override of the value the sequence receives.
  */
 
 const MAX_LOOP = 1000;
@@ -49,11 +53,45 @@ function inputRange(model, inp, key) {
     return { min: 0, max: 10, step: 0.01, unit: 'V', start: 0 };
   }
   if (inp.kind === 'sensor' || inp.kind === 'por') return quantity(inp.sensorText || '') || GENERIC;
-  if (inp.kind === 'pi') return { min: 0, max: 100, step: 1, unit: '%', start: 0, note: 'PI maths not simulated: set its output here' };
+  if (inp.kind === 'pi') return { min: 0, max: 100, step: 1, unit: '%', start: 0, note: 'MAN: this value goes to the sequence' };
   return GENERIC;
 }
 
 const OUT_ORDER = ['relay', 'ao', 'model-point', 'modbus', 'bacnet', 'hs', 'ui-modbus'];
+
+export const PI_NOTE = 'PI loops follow the Connect Module\'s PI code (pid_controller.c): error = setpoint − process variable, '
+  + 'clamped to the error range; output = Kp × error % + integral; the integral stays within ± Ki × 100 and resets when the error changes sign. '
+  + 'The block\'s output is limited to 0–100 % (as understood; the C code shown doesn\'t limit it), and the trace shows the raw value when the limit applies. Timing follows the simulated run rate.';
+
+/**
+ * One call of the Connect Module's PI controller, as in firmware pid_controller.c
+ * (PIDController_process) called through ConnModInt_pidControllerProcess on every run of the block:
+ * - dt = time since the last call ÷ sample time (0 on the first call: the controller is set up then);
+ * - error = setpoint − process variable, clamped to ± error limit, then made a percent of it;
+ * - integral += error % × Ki × dt ÷ (integration time × 1000 ÷ sample time, whole-number division),
+ *   kept within ± Ki × 100, and reset to 0 when the error changes sign (that build option is on);
+ * - output = Kp × error % + integral. The derivative term is built in but the block has no Kd, so it adds 0.
+ * The value is returned as it is: no 0–100 % limit in this code.
+ * Bad settings give 0 as on the controller (negative error limit, sample time or integration time 0).
+ */
+export function piStep(state, { pv, sp, kp, ki, range, ti, sample }, elapsedMs) {
+  const sampleMs = Math.trunc(sample);
+  const tiSec = Math.trunc(ti);
+  if (range < 0 || sampleMs <= 0 || tiSec === 0) return { ...state, out: 0, p: 0, invalid: true };
+  const dt = elapsedMs / sampleMs;
+  let error = sp - pv;
+  if (error > range) error = range;
+  else if (error < -range) error = -range;
+  error = (error / range) * 100; // an error limit of 0 gives NaN, as 0 ÷ 0 does in C
+  const tiNorm = Math.trunc((tiSec * 1000) / sampleMs); // integer maths in C
+  let i = (state.i || 0) + (error * ki * dt) / tiNorm;
+  const limit = ki * 100;
+  if (i > limit) i = limit;
+  else if (i < -limit) i = -limit;
+  if (error * (state.lastError || 0) < 0) i = 0; // error changed sign
+  const p = kp * error;
+  return { i, out: p + i, p, errPct: error, lastError: error, dt, tiNorm };
+}
 
 export function createEngine(model) {
   const inputs = new Map();   // key -> { key, kind, label, range, value }
@@ -62,8 +100,10 @@ export function createEngine(model) {
   const unsupported = new Map(); // block type -> label
   const notes = new Set();
   const names = new Map();      // input key -> the name the sequence gives it (home screen line or variable)
+  const loops = new Map();      // PI controller number -> { key, ch, auto, i, out, lastError, last, … }
   let trace = [];
   let cycle = 0;
+  let clock = 0;                // simulated seconds since startup
   let depth = 0;
 
   // ---------------------------------------------------------------- keys and labels
@@ -107,7 +147,10 @@ export function createEngine(model) {
     if (!inputs.has(key)) {
       const sensorText = a.sensor?.text || '';
       const range = inputRange(model, { ...a, sensorText }, key);
-      inputs.set(key, { key, kind: a.kind, label: inputLabel(a, ch), name: names.get(key) || '', range, value: range.start });
+      // Actuator feedback (a universal input read as a standard "… Feedback" sensor type: valve, damper,
+      // VFD) has nothing real behind it in the simulator, so it's hidden and held at its start value.
+      const feedback = a.kind === 'ui' && /\bfeedback\b/i.test(a.as || '');
+      inputs.set(key, { key, kind: a.kind, label: inputLabel(a, ch), name: names.get(key) || '', range, value: range.start, as: a.as || '', feedback });
     }
     return inputs.get(key);
   }
@@ -116,6 +159,58 @@ export function createEngine(model) {
     if (!outputs.has(key)) outputs.set(key, { key, kind: s.kind, label: outLabel(s, ch), value: s.kind === 'relay' ? false : 0, cycle: -1 });
     return outputs.get(key);
   }
+
+  // ---------------------------------------------------------------- PI loops
+
+  const piInput = (a, ch) => ({ op: 'input', kind: 'pi', ch: a.ch, label: a.label });
+
+  function ensureLoop(a, ch) {
+    const inp = ensureInput(piInput(a, ch), ch);
+    if (!loops.has(inp.key)) {
+      loops.set(inp.key, { key: inp.key, ch, label: inp.label, auto: true, i: 0, out: 0, p: 0, lastError: 0, last: null, invalid: false });
+    }
+    return loops.get(inp.key);
+  }
+
+  function runPi(a) {
+    const ch = a.ch ? num(val(a.ch)) : '';
+    const loop = ensureLoop(a, ch);
+    const inp = inputs.get(loop.key);
+    const args = { pv: num(val(a.pv)), sp: num(val(a.sp)), kp: num(val(a.kp)), ki: num(val(a.ki)), range: num(val(a.range)), ti: num(val(a.ti)), sample: num(val(a.sample)) };
+    if (typeof ch === 'number' && (ch < 0 || ch > 7)) notes.add(`${loop.label}: controller number out of range; the controller returns 0.`);
+    // The controller runs on every call, in AUTO and MAN alike, as the block does on the device.
+    // The first call sets it up, so its time step is 0.
+    const elapsedMs = loop.last == null ? 0 : (clock - loop.last) * 1000;
+    loop.ranCycle = cycle; // lets the view show when a loop's block was skipped in the last run
+    const r = piStep(loop, args, elapsedMs);
+    if (r.invalid) notes.add(`${loop.label}: error range below 0, or sample or integration time 0: the controller returns 0.`);
+    else if (!(args.range > 0)) notes.add(`${loop.label}: error range is 0, so the controller's maths divides 0 by 0 and gives no usable output.`);
+    else if (r.tiNorm === 0) notes.add(`${loop.label}: integration time is shorter than the sample time, so the controller's integral divides by 0.`);
+    // Bad settings return early on the device without moving its clock; otherwise the state moves on
+    // exactly as the C code leaves it (a NaN integral stays NaN, as it would there).
+    if (r.invalid) Object.assign(loop, { out: 0, p: 0 });
+    else Object.assign(loop, { i: r.i, out: r.out, p: r.p, lastError: r.lastError, last: clock, pv: args.pv, sp: args.sp });
+    // NaN or Infinity never reaches the sequence: with settings that divide by 0 it gets 0 and the strip says "invalid".
+    // Settings that make the maths divide by 0 count as invalid even when a value comes out (a pinned integral).
+    loop.invalid = !!r.invalid || !(args.range > 0) || r.tiNorm === 0 || !Number.isFinite(r.out);
+    // The block's output is limited to 0–100 % (the user's understanding of the block; the C code shown
+    // returns it unlimited). The controller's own state is untouched by the limit.
+    const raw = loop.invalid ? 0 : r.out;
+    const out = Math.min(Math.max(raw, 0), 100);
+    loop.raw = raw;
+    loop.limited = out !== raw;
+    const bounds = loop.limited ? ` (limited from ${fmt(raw)} %)` : '';
+    const calc = loop.invalid ? 'invalid, 0 used' : `${fmt(out)} %${bounds} (P ${fmt(r.p)}, I ${fmt(r.i ?? 0)})`;
+    if (!loop.auto) {
+      // MAN overrides only what the sequence receives; the controller above kept running.
+      trace.push({ kind: 'set', text: `${loop.label}: MAN ${fmt(inp.value)} % to the sequence (controller: ${calc})` });
+      return inp.value;
+    }
+    inp.value = out;
+    trace.push({ kind: 'set', text: `${loop.label}: PV ${fmt(args.pv)}, SP ${fmt(args.sp)}${loop.invalid ? '' : `, error ${fmt(r.errPct)} % of range`} → ${calc}` });
+    return out;
+  }
+
 
   // ---------------------------------------------------------------- values
 
@@ -132,6 +227,7 @@ export function createEngine(model) {
         const ch = a.ch ? num(val(a.ch)) : '';
         return ensureInput(a, ch).value;
       }
+      case 'pi': return runPi(a);
       case 'readback': {
         const o = outputs.get(`${a.kind}:${num(val(a.ch))}`);
         return o ? num(o.value) : 0;
@@ -294,6 +390,7 @@ export function createEngine(model) {
       if (a.op === 'input' && (a.ch == null || isConst(a.ch)) && (a.sensor == null || isConst(a.sensor)) && (a.reg == null || isConst(a.reg))) {
         ensureInput(a, a.ch ? num(a.ch.value) : '');
       }
+      if (a.op === 'pi' && (a.ch == null || isConst(a.ch))) ensureLoop(a, a.ch ? num(a.ch.value) : '');
       for (const v of Object.values(a)) if (v && typeof v === 'object') visitValue(v);
     };
     const visit = (s) => {
@@ -313,12 +410,18 @@ export function createEngine(model) {
   function inputsIn(a, out = []) {
     if (!a || typeof a !== 'object') return out;
     if (a.op === 'input') { if ((a.ch == null || isConst(a.ch)) && (a.sensor == null || isConst(a.sensor)) && (a.reg == null || isConst(a.reg))) out.push(inputKey(a, a.ch ? num(a.ch.value) : '')); return out; }
+    if (a.op === 'pi') { if (a.ch == null || isConst(a.ch)) out.push(inputKey({ kind: 'pi' }, a.ch ? num(a.ch.value) : '')); return out; }
     for (const v of Object.values(a)) if (v && typeof v === 'object') inputsIn(v, out);
     return out;
   }
+  function readsVar(a) {
+    if (!a || typeof a !== 'object' || a.op === 'pi') return false;
+    if (a.op === 'var') return true;
+    return Object.values(a).some((v) => v && typeof v === 'object' && readsVar(v));
+  }
   function soleInput(a) {
     const keys = [...new Set(inputsIn(a))];
-    return keys.length === 1 && !JSON.stringify(a).includes('"op":"var"') ? keys[0] : null;
+    return keys.length === 1 && !readsVar(a) ? keys[0] : null;
   }
   function eachStatement(list, fn) {
     for (const s of list || []) {
@@ -363,8 +466,12 @@ export function createEngine(model) {
     notes.delete('Delays are noted in the trace but not timed.');
   }
 
+  if (loops.size) notes.add(PI_NOTE);
+  for (const loop of loops.values()) { const n = names.get(loop.key); if (n) loop.name = n; }
+
   return {
-    inputs, outputs, vars, unsupported, notes,
+    inputs, outputs, vars, unsupported, notes, loops,
+    get clock() { return clock; },
     get trace() { return trace; },
     get cycle() { return cycle; },
     sections: (model.continuous || []).map((c, i) => ({ index: i, title: c.title, rate: Math.max(0.25, num(val(c.rate)) || 1) })),
@@ -373,7 +480,9 @@ export function createEngine(model) {
     startup() {
       vars.clear();
       for (const o of outputs.values()) { o.value = o.kind === 'relay' ? false : 0; o.cycle = -1; }
+      for (const l of loops.values()) Object.assign(l, { i: 0, out: 0, p: 0, lastError: 0, last: null, invalid: false, ranCycle: null });
       cycle = 0;
+      clock = 0;
       begin();
       trace.push({ kind: 'head', text: 'On startup' });
       run(model.startup);
@@ -382,12 +491,29 @@ export function createEngine(model) {
     /** One pass of a continuous block (all of them when no index is given). */
     tick(index) {
       cycle++;
+      const secs = this.sections;
+      // Simulated time moves on by the block's run rate (the fastest one when all run together).
+      clock += index == null ? (secs.length ? Math.min(...secs.map((s) => s.rate)) : 1) : secs[index]?.rate || 1;
       begin();
       const list = index == null ? model.continuous || [] : [model.continuous[index]];
       for (const c of list) {
         trace.push({ kind: 'head', text: c.title });
         run(c.body);
       }
+    },
+
+    /** PI loop control: auto (the controller's maths) or manual (the input's value). */
+    /** True when the loop's block ran in the most recent run (it may sit in a branch that was skipped). */
+    loopRanLast(key) { const l = loops.get(key); return !!l && l.ranCycle === cycle; },
+
+    setLoopAuto(key, auto) {
+      const l = loops.get(key);
+      if (!l) return;
+      const inp = inputs.get(key);
+      // Into MAN the fader starts at the controller's last output; back in AUTO the sequence gets the
+      // controller's running output again (it never stopped, so there's nothing to catch up).
+      if (inp && l.auto !== auto) inp.value = l.invalid ? 0 : Math.min(Math.max(l.out, 0), 100);
+      l.auto = auto;
     },
 
     setInput(key, value) {
